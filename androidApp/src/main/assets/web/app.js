@@ -51,6 +51,7 @@
   let reconnectTimer = null;
   let toastTimer = null;
   let pendingAction = null;
+  let autoPromptedSessionId = null;
   let holdRaf = null;
   let holdStartedAt = 0;
   let holdActive = false;
@@ -182,6 +183,17 @@
     state = next;
     if (next.sessionId && next.sessionId !== prevSession) {
       cleanupOldSessionPins(next.sessionId);
+    }
+
+    // Prompt PIN once automatically on first access when no valid PIN is stored for this session.
+    if (
+      state.sessionId &&
+      autoPromptedSessionId !== state.sessionId &&
+      !/^\d{4}$/.test(getStoredPin()) &&
+      el.pinModal.classList.contains("hidden")
+    ) {
+      autoPromptedSessionId = state.sessionId;
+      openPinModal("", null);
     }
 
     el.scoreRed.textContent = String(state.red);
@@ -408,7 +420,7 @@
 
   el.pinBtn.addEventListener("click", () => openPinModal("", null));
   el.pinCancel.addEventListener("click", closePinModal);
-  el.pinForm.addEventListener("submit", (e) => {
+  el.pinForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const candidate = el.pinInput.value.trim();
     if (!/^\d{4}$/.test(candidate)) {
@@ -416,10 +428,44 @@
       el.pinError.classList.remove("hidden");
       return;
     }
-    setStoredPin(candidate);
-    const retry = pendingAction;
-    closePinModal();
-    if (retry) retry();
+
+    el.pinSubmit.disabled = true;
+    try {
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: candidate }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (data.state) renderState(data.state);
+        setStoredPin(candidate);
+        const retry = pendingAction;
+        closePinModal();
+        if (retry) retry();
+        return;
+      }
+      if (res.status === 401 || data.error === "invalid_pin") {
+        el.pinError.textContent = t.pinInvalid;
+        el.pinError.classList.remove("hidden");
+        el.pinInput.value = "";
+        el.pinInput.focus();
+        return;
+      }
+      if (res.status === 429 || data.error === "pin_locked_out") {
+        const wait = data.retryAfterSec || 30;
+        el.pinError.textContent = t.pinLocked(wait);
+        el.pinError.classList.remove("hidden");
+        return;
+      }
+      el.pinError.textContent = data.message || t.networkError;
+      el.pinError.classList.remove("hidden");
+    } catch (_) {
+      el.pinError.textContent = t.networkError;
+      el.pinError.classList.remove("hidden");
+    } finally {
+      el.pinSubmit.disabled = false;
+    }
   });
 
   el.resetBtn.addEventListener("click", () => {

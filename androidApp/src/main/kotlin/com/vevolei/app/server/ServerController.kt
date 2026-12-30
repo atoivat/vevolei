@@ -2,6 +2,7 @@ package com.vevolei.app.server
 
 import com.vevolei.shared.api.ApiErrorResponse
 import com.vevolei.shared.api.ClipSaveRequest
+import com.vevolei.shared.api.PinAuthRequest
 import com.vevolei.shared.api.ResetRequest
 import com.vevolei.shared.api.ScoreRequest
 import com.vevolei.shared.api.StateResponse
@@ -15,6 +16,8 @@ sealed interface CommandOutcome {
 
 interface ScoreboardCommandHandler {
     val stateFlow: StateFlow<StateResponse>
+    suspend fun handleAuth(clientIp: String, request: PinAuthRequest): CommandOutcome =
+        CommandOutcome.Error(404, ApiErrorResponse("not_implemented", "Auth endpoint not implemented"))
     suspend fun handleScore(clientIp: String, request: ScoreRequest): CommandOutcome
     suspend fun handleReset(clientIp: String, request: ResetRequest): CommandOutcome
     suspend fun handleClipSave(clientIp: String, request: ClipSaveRequest): CommandOutcome

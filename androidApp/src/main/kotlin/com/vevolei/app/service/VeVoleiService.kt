@@ -1,21 +1,28 @@
 package com.vevolei.app.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import androidx.camera.core.CameraSelector
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.vevolei.app.MainActivity
 import com.vevolei.app.R
+import com.vevolei.app.camera.ClipExportResult
+import com.vevolei.app.camera.MediaStoreExporter
+import com.vevolei.app.camera.ReplayBufferEngine
 import com.vevolei.app.data.ScoreboardPreferences
 import com.vevolei.app.network.HotspotState
 import com.vevolei.app.network.IpResolver
@@ -24,10 +31,12 @@ import com.vevolei.app.server.AuthRateLimiter
 import com.vevolei.app.server.CommandOutcome
 import com.vevolei.app.server.EmbeddedKtorServer
 import com.vevolei.app.server.ScoreboardCommandHandler
+import com.vevolei.app.thermal.ThermalMonitor
 import com.vevolei.shared.api.ActionResultResponse
 import com.vevolei.shared.api.ApiErrorCodes
 import com.vevolei.shared.api.ApiErrorResponse
 import com.vevolei.shared.api.ClipSaveRequest
+import com.vevolei.shared.api.PinAuthRequest
 import com.vevolei.shared.api.ResetRequest
 import com.vevolei.shared.api.ScoreRequest
 import com.vevolei.shared.api.StateResponse
@@ -35,16 +44,20 @@ import com.vevolei.shared.domain.ActionDebouncer
 import com.vevolei.shared.domain.IdempotencyCache
 import com.vevolei.shared.domain.PinValidator
 import com.vevolei.shared.domain.ScoreboardReducer
+import com.vevolei.shared.model.ClipStatus
 import com.vevolei.shared.model.DisplayMode
 import com.vevolei.shared.model.ScoreboardState
 import com.vevolei.shared.model.Team
+import com.vevolei.shared.model.ThermalLevel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,6 +71,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
 
     private val binder = LocalBinder()
     private val commandMutex = Mutex()
+    private val serverMutex = Mutex()
     private val idempotencyCache = IdempotencyCache()
     private val actionDebouncer = ActionDebouncer()
     private val rateLimiter = AuthRateLimiter()
@@ -65,7 +79,10 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
     private lateinit var preferences: ScoreboardPreferences
     private lateinit var hotspotManager: LocalOnlyHotspotManager
     private lateinit var ktorServer: EmbeddedKtorServer
+    private lateinit var replayEngine: ReplayBufferEngine
+    private lateinit var thermalMonitor: ThermalMonitor
     private var wakeLock: PowerManager.WakeLock? = null
+    private var clipStatusResetJob: Job? = null
 
     private val sessionId = UUID.randomUUID().toString()
 
@@ -99,17 +116,53 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
     private val _hostIp = MutableStateFlow<String?>(null)
     val hostIp: StateFlow<String?> = _hostIp.asStateFlow()
 
+    // Front camera is default so scoreboard faces players and camera films the same side.
+    private val _selectedLensFacing = MutableStateFlow(CameraSelector.LENS_FACING_FRONT)
+    val selectedLensFacing: StateFlow<Int> = _selectedLensFacing.asStateFlow()
+
+    private val _lastCameraError = MutableStateFlow<String?>(null)
+    val lastCameraError: StateFlow<String?> = _lastCameraError.asStateFlow()
+
+    private val _clientAuthenticatedCount = MutableStateFlow(0)
+    val clientAuthenticatedCount: StateFlow<Int> = _clientAuthenticatedCount.asStateFlow()
+
     val hotspotState: StateFlow<HotspotState>
         get() = hotspotManager.state
+
+    private var cameraPausedForFraming = false
+    private var cameraPausedForBackground = false
+    private var rememberedAudioEnabled = false
+    private var ipPollJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
         preferences = ScoreboardPreferences(this)
         hotspotManager = LocalOnlyHotspotManager(this)
         ktorServer = EmbeddedKtorServer(this, this)
+        thermalMonitor = ThermalMonitor(this)
+        replayEngine = ReplayBufferEngine(
+            context = this,
+            lifecycleOwner = this,
+            onBufferSecondsChanged = { seconds ->
+                lifecycleScope.launch {
+                    updateStateOnly { current, now ->
+                        ScoreboardReducer.setBufferSeconds(current, seconds, now)
+                    }
+                }
+            },
+            onError = { errCode ->
+                _lastCameraError.value = errCode
+                if (errCode == "camera_start_failed" || errCode == "encoder_runtime_failed") {
+                    lifecycleScope.launch {
+                        stopCameraBufferInternal()
+                    }
+                }
+            },
+        )
+        replayEngine.purgeStaleCache()
 
         createNotificationChannel()
-        startForegroundCompat()
+        startForegroundCompat(includeCamera = false, includeMicrophone = false)
         acquireWakeLock()
 
         lifecycleScope.launch(Dispatchers.IO) {
@@ -120,18 +173,36 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
                 sidesSwapped = saved.sidesSwapped,
                 displayMode = saved.displayMode,
                 neonMaxBrightness = saved.neonMaxBrightness,
-                audioEnabled = saved.audioEnabled,
+                cameraEnabled = false, // Always OFF by default on launch
+                audioEnabled = false,  // Always OFF by default on launch
                 clipDurationSec = saved.clipDurationSec,
                 sessionId = sessionId,
                 updatedAtEpochMs = System.currentTimeMillis(),
             )
-            startHttpServer()
+            rememberedAudioEnabled = false
+            // Server and hotspot stay OFF by default until the user starts connections.
+            updateNotification()
         }
 
         lifecycleScope.launch {
             hotspotManager.state.collect { hs ->
                 if (hs is HotspotState.Active) {
-                    refreshHostIp()
+                    startIpPolling()
+                } else {
+                    stopIpPolling()
+                }
+            }
+        }
+
+        thermalMonitor.start()
+        lifecycleScope.launch {
+            thermalMonitor.level.collect { level ->
+                updateStateOnly { current, now ->
+                    ScoreboardReducer.setThermalLevel(current, level, now)
+                }
+                if (level == ThermalLevel.CRITICAL && _scoreboardState.value.cameraEnabled) {
+                    // Auto-pause camera at CRITICAL thermal level; manual resume required.
+                    stopCameraBufferInternal()
                 }
             }
         }
@@ -148,18 +219,99 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
     }
 
     override fun onDestroy() {
+        stopIpPolling()
+        thermalMonitor.stop()
+        replayEngine.release()
+        replayEngine.purgeStaleCache()
         hotspotManager.stop()
         ktorServer.stop()
         releaseWakeLock()
         super.onDestroy()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopCameraIfRunning()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    fun stopCameraIfRunning() {
+        cameraPausedForFraming = false
+        cameraPausedForBackground = false
+        if (_scoreboardState.value.cameraEnabled || replayEngine.isRunning()) {
+            lifecycleScope.launch { stopCameraBufferInternal() }
+        }
+    }
+
+    fun pauseCameraForBackground() {
+        if (_scoreboardState.value.cameraEnabled || replayEngine.isRunning()) {
+            cameraPausedForBackground = true
+            cameraPausedForFraming = false
+            lifecycleScope.launch { stopCameraBufferInternal() }
+        }
+    }
+
+    fun resumeCameraFromBackground(isFramingVisible: Boolean) {
+        if (!cameraPausedForBackground) return
+        cameraPausedForBackground = false
+        if (!hasPermission(Manifest.permission.CAMERA)) return
+        if (isFramingVisible) {
+            cameraPausedForFraming = true
+            lifecycleScope.launch {
+                val restoreAudio = rememberedAudioEnabled && hasPermission(Manifest.permission.RECORD_AUDIO)
+                updateStateOnly { current, now ->
+                    ScoreboardReducer.setCameraEnabled(
+                        ScoreboardReducer.setAudioEnabled(current, restoreAudio, now),
+                        enabled = true,
+                        nowMs = now,
+                    )
+                }
+            }
+        } else {
+            lifecycleScope.launch { startCameraBufferInternal(clearPrevious = false) }
+        }
+    }
+
+    private fun startIpPolling() {
+        stopIpPolling()
+        ipPollJob = lifecycleScope.launch(Dispatchers.IO) {
+            repeat(20) {
+                val ip = IpResolver.findHotspotIpv4()
+                if (!ip.isNullOrBlank()) {
+                    _hostIp.value = ip
+                    return@launch
+                }
+                delay(1_000L)
+            }
+        }
+    }
+
+    private fun stopIpPolling() {
+        ipPollJob?.cancel()
+        ipPollJob = null
+    }
+
     fun startHotspot() {
+        lifecycleScope.launch(Dispatchers.IO) { startHttpServer() }
         hotspotManager.start()
     }
 
-    fun stopHotspot() {
+    fun stopHotspot() = hotspotManager.stop()
+
+    fun startConnections() {
+        lifecycleScope.launch(Dispatchers.IO) { startHttpServer() }
+        hotspotManager.start()
+    }
+
+    fun stopConnections() {
         hotspotManager.stop()
+        lifecycleScope.launch(Dispatchers.IO) {
+            serverMutex.withLock {
+                ktorServer.stop()
+                _serverPort.value = null
+                _hostIp.value = null
+                updateNotification()
+            }
+        }
     }
 
     fun refreshHostIp() {
@@ -176,57 +328,201 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
 
     fun applyLocalScore(team: Team, delta: Int) {
         lifecycleScope.launch {
-            updateAndPersist { current, now ->
-                ScoreboardReducer.applyScore(current, team, delta, now)
-            }
+            updateAndPersist { current, now -> ScoreboardReducer.applyScore(current, team, delta, now) }
         }
     }
 
     fun resetScore() {
         lifecycleScope.launch {
-            updateAndPersist { current, now ->
-                ScoreboardReducer.reset(current, now)
-            }
+            updateAndPersist { current, now -> ScoreboardReducer.reset(current, now) }
         }
     }
 
     fun toggleSides() {
         lifecycleScope.launch {
-            updateAndPersist { current, now ->
-                ScoreboardReducer.toggleSides(current, now)
-            }
+            updateAndPersist { current, now -> ScoreboardReducer.toggleSides(current, now) }
         }
     }
 
     fun setDisplayMode(mode: DisplayMode) {
         lifecycleScope.launch {
-            updateAndPersist { current, now ->
-                ScoreboardReducer.setDisplayMode(current, mode, now)
-            }
+            updateAndPersist { current, now -> ScoreboardReducer.setDisplayMode(current, mode, now) }
         }
     }
 
     fun setNeonMaxBrightness(enabled: Boolean) {
         lifecycleScope.launch {
-            updateAndPersist { current, now ->
-                ScoreboardReducer.setNeonMaxBrightness(current, enabled, now)
-            }
+            updateAndPersist { current, now -> ScoreboardReducer.setNeonMaxBrightness(current, enabled, now) }
         }
     }
 
     fun setClipDuration(seconds: Int) {
         lifecycleScope.launch {
-            updateAndPersist { current, now ->
-                ScoreboardReducer.setClipDuration(current, seconds, now)
-            }
+            updateAndPersist { current, now -> ScoreboardReducer.setClipDuration(current, seconds, now) }
         }
     }
 
     fun setAudioEnabled(enabled: Boolean) {
         lifecycleScope.launch {
-            updateAndPersist { current, now ->
-                ScoreboardReducer.setAudioEnabled(current, enabled, now)
+            rememberedAudioEnabled = enabled
+            if (_scoreboardState.value.cameraEnabled) {
+                updateAndPersist { current, now -> ScoreboardReducer.setAudioEnabled(current, enabled, now) }
+                if (!cameraPausedForFraming) {
+                    // Restart capture to apply new audio track setting; Media3 handles mixed segments on export.
+                    startCameraBufferInternal(clearPrevious = false)
+                }
             }
+        }
+    }
+
+    fun setSelectedLensFacing(lensFacing: Int) {
+        _selectedLensFacing.value = lensFacing
+    }
+
+    fun setCameraEnabled(enabled: Boolean) {
+        lifecycleScope.launch {
+            if (enabled) {
+                cameraPausedForBackground = false
+                // Explicit manual Camera OFF -> ON starts a clean session so old stopped sessions aren't mixed in.
+                startCameraBufferInternal(clearPrevious = true)
+            } else {
+                cameraPausedForBackground = false
+                stopCameraBufferInternal()
+            }
+        }
+    }
+
+    fun pauseCameraForFraming() {
+        if (_scoreboardState.value.cameraEnabled && !cameraPausedForFraming) {
+            cameraPausedForFraming = true
+            replayEngine.stop()
+        }
+    }
+
+    /**
+     * Marks camera enabled while entering Check Framing so the replay encoder starts
+     * cleanly only after the user returns to the scoreboard (avoids double camera open/close).
+     */
+    fun enableCameraAfterFraming() {
+        lifecycleScope.launch {
+            if (!hasPermission(Manifest.permission.CAMERA)) {
+                _lastCameraError.value = "camera_permission_missing"
+                return@launch
+            }
+            _lastCameraError.value = null
+            replayEngine.purgeStaleCache()
+            cameraPausedForFraming = true
+            val restoreAudio = rememberedAudioEnabled && hasPermission(Manifest.permission.RECORD_AUDIO)
+            updateStateOnly { current, now ->
+                ScoreboardReducer.setCameraEnabled(
+                    ScoreboardReducer.setAudioEnabled(current, restoreAudio, now),
+                    enabled = true,
+                    nowMs = now,
+                )
+            }
+        }
+    }
+
+    fun resumeCameraAfterFraming() {
+        if (cameraPausedForFraming) {
+            cameraPausedForFraming = false
+            if (_scoreboardState.value.cameraEnabled) {
+                // Preserve buffered segments across lens switches in Check Framing.
+                lifecycleScope.launch { startCameraBufferInternal(clearPrevious = false) }
+            }
+        }
+    }
+
+    fun triggerLocalClipSave() {
+        lifecycleScope.launch {
+            if (!_scoreboardState.value.cameraEnabled) return@launch
+            if (_scoreboardState.value.clipStatus == ClipStatus.SAVING) return@launch
+            val duration = _scoreboardState.value.clipDurationSec
+            launchClipExport(duration)
+        }
+    }
+
+    private suspend fun startCameraBufferInternal(clearPrevious: Boolean) {
+        if (!hasPermission(Manifest.permission.CAMERA)) {
+            _lastCameraError.value = "camera_permission_missing"
+            return
+        }
+        if (clearPrevious) {
+            replayEngine.purgeStaleCache()
+        }
+        _lastCameraError.value = null
+        val wantAudio = rememberedAudioEnabled && hasPermission(Manifest.permission.RECORD_AUDIO)
+        startForegroundCompat(includeCamera = true, includeMicrophone = wantAudio)
+        replayEngine.start(
+            lensFacing = _selectedLensFacing.value,
+            includeAudio = wantAudio,
+            hasAudioPermission = hasPermission(Manifest.permission.RECORD_AUDIO),
+        )
+        updateStateOnly { current, now ->
+            ScoreboardReducer.setCameraEnabled(
+                ScoreboardReducer.setAudioEnabled(current, wantAudio, now),
+                enabled = true,
+                nowMs = now,
+            )
+        }
+    }
+
+    private suspend fun stopCameraBufferInternal() {
+        val wasEnabled = _scoreboardState.value.cameraEnabled
+        if (wasEnabled) {
+            rememberedAudioEnabled = _scoreboardState.value.audioEnabled
+        }
+        replayEngine.stop()
+        startForegroundCompat(includeCamera = false, includeMicrophone = false)
+        updateStateOnly { current, now ->
+            ScoreboardReducer.setCameraEnabled(
+                ScoreboardReducer.setAudioEnabled(current, false, now),
+                enabled = false,
+                nowMs = now,
+            )
+        }
+    }
+
+    private fun launchClipExport(durationSec: Int) {
+        clipStatusResetJob?.cancel()
+        lifecycleScope.launch(Dispatchers.IO) {
+            updateStateOnly { current, now ->
+                ScoreboardReducer.setClipStatus(current, ClipStatus.SAVING, errorCode = null, nowMs = now)
+            }
+
+            val segments = replayEngine.flushAndSnapshotLast(durationSec)
+            val result = MediaStoreExporter.exportSegments(this@VeVoleiService, segments)
+
+            when (result) {
+                is ClipExportResult.Success -> {
+                    updateStateOnly { current, now ->
+                        ScoreboardReducer.setClipStatus(current, ClipStatus.SAVED, errorCode = null, nowMs = now)
+                    }
+                }
+                is ClipExportResult.Failure -> {
+                    updateStateOnly { current, now ->
+                        ScoreboardReducer.setClipStatus(current, ClipStatus.FAILED, errorCode = result.errorCode, nowMs = now)
+                    }
+                }
+            }
+
+            clipStatusResetJob = lifecycleScope.launch {
+                delay(4_000L)
+                if (_scoreboardState.value.clipStatus != ClipStatus.SAVING) {
+                    updateStateOnly { current, now ->
+                        ScoreboardReducer.setClipStatus(current, ClipStatus.IDLE, errorCode = null, nowMs = now)
+                    }
+                }
+            }
+        }
+    }
+
+    override suspend fun handleAuth(clientIp: String, request: PinAuthRequest): CommandOutcome {
+        return commandMutex.withLock {
+            val now = System.currentTimeMillis()
+            validatePinOnly(clientIp, request.pin, now)?.let { return@withLock it }
+            _clientAuthenticatedCount.value += 1
+            okResult()
         }
     }
 
@@ -283,34 +579,46 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
     }
 
     override suspend fun handleClipSave(clientIp: String, request: ClipSaveRequest): CommandOutcome {
-        return commandMutex.withLock {
+        val durationToSave: Int? = commandMutex.withLock {
             val now = System.currentTimeMillis()
-            validateAuthAndKey(clientIp, request.pin, request.idempotencyKey, now)?.let { return@withLock it }
+            validateAuthAndKey(clientIp, request.pin, request.idempotencyKey, now)?.let { return@handleClipSave it }
 
             if (idempotencyCache.isDuplicateAndRecord(request.idempotencyKey, now)) {
-                return@withLock okResult(duplicate = true)
+                return@handleClipSave okResult(duplicate = true)
             }
 
             if (!_scoreboardState.value.cameraEnabled) {
-                return@withLock CommandOutcome.Error(
+                return@handleClipSave CommandOutcome.Error(
                     httpStatus = 409,
-                    error = ApiErrorResponse(ApiErrorCodes.CAMERA_DISABLED, "Camera buffer is disabled (Phase 2)"),
+                    error = ApiErrorResponse(ApiErrorCodes.CAMERA_DISABLED, "Camera buffer is disabled"),
+                )
+            }
+
+            if (_scoreboardState.value.clipStatus == ClipStatus.SAVING) {
+                return@handleClipSave CommandOutcome.Error(
+                    httpStatus = 409,
+                    error = ApiErrorResponse(ApiErrorCodes.CLIP_ALREADY_SAVING, "A clip export is already running"),
                 )
             }
 
             if (!actionDebouncer.shouldAllow(ActionDebouncer.KEY_CLIP_SAVE, now)) {
-                return@withLock okResult(debounced = true)
+                return@handleClipSave okResult(debounced = true)
             }
 
-            // Camera pipeline wiring lands in Phase 2.
-            okResult()
+            val resolved = ScoreboardReducer.resolveRequestedClipDuration(_scoreboardState.value, request.durationSec)
+            _scoreboardState.value = ScoreboardReducer.setClipStatus(_scoreboardState.value, ClipStatus.SAVING, null, now)
+            resolved
         }
+
+        if (durationToSave != null) {
+            launchClipExport(durationToSave)
+        }
+        return okResult()
     }
 
-    private fun validateAuthAndKey(
+    private fun validatePinOnly(
         clientIp: String,
         providedPin: String,
-        idempotencyKey: String,
         now: Long,
     ): CommandOutcome.Error? {
         rateLimiter.checkLockedOutSeconds(clientIp, now)?.let { retryAfter ->
@@ -343,6 +651,17 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
             }
         }
         rateLimiter.recordSuccess(clientIp)
+        return null
+    }
+
+    private fun validateAuthAndKey(
+        clientIp: String,
+        providedPin: String,
+        idempotencyKey: String,
+        now: Long,
+    ): CommandOutcome.Error? {
+        validatePinOnly(clientIp, providedPin, now)?.let { return it }
+        _clientAuthenticatedCount.value += 1
 
         if (!idempotencyCache.isValidKey(idempotencyKey)) {
             return CommandOutcome.Error(
@@ -369,6 +688,12 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
         )
     }
 
+    private suspend fun updateStateOnly(transform: (ScoreboardState, Long) -> ScoreboardState) {
+        commandMutex.withLock {
+            _scoreboardState.value = transform(_scoreboardState.value, System.currentTimeMillis())
+        }
+    }
+
     private suspend fun updateAndPersist(transform: (ScoreboardState, Long) -> ScoreboardState) {
         val next = commandMutex.withLock {
             val updated = transform(_scoreboardState.value, System.currentTimeMillis())
@@ -384,15 +709,21 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
         }
     }
 
-    private fun startHttpServer() {
-        runCatching {
-            val port = ktorServer.start(EmbeddedKtorServer.DEFAULT_PORT)
-            _serverPort.value = port
-            _serverError.value = null
-            _hostIp.value = IpResolver.findHotspotIpv4()
-            updateNotification(port)
-        }.onFailure { err ->
-            _serverError.value = err.message ?: "Server start failed"
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private suspend fun startHttpServer() {
+        serverMutex.withLock {
+            if (_serverPort.value != null || ktorServer.activePort != null) return
+            runCatching {
+                val port = ktorServer.start(EmbeddedKtorServer.DEFAULT_PORT)
+                _serverPort.value = port
+                _serverError.value = null
+                _hostIp.value = IpResolver.findHotspotIpv4()
+                updateNotification()
+            }.onFailure { err ->
+                _serverError.value = err.message ?: "Server start failed"
+            }
         }
     }
 
@@ -400,7 +731,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VeVolei::ServerWakeLock").apply {
             setReferenceCounted(false)
-            acquire(6L * 60L * 60L * 1000L) // 6-hour safety timeout
+            acquire(6L * 60L * 60L * 1000L)
         }
     }
 
@@ -423,7 +754,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
         }
     }
 
-    private fun buildNotification(port: Int?): Notification {
+    private fun buildNotification(): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -431,13 +762,13 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
             openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val text = if (port != null) {
-            getString(R.string.notification_running_port, port)
-        } else {
-            getString(R.string.notification_starting)
+        val text = when {
+            _scoreboardState.value.cameraEnabled -> getString(R.string.notification_recording)
+            _serverPort.value != null -> getString(R.string.notification_remotes_ready)
+            else -> getString(R.string.notification_idle)
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_stat_vevolei)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setContentIntent(pendingIntent)
@@ -445,22 +776,34 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
             .build()
     }
 
-    private fun startForegroundCompat() {
-        val notification = buildNotification(port = null)
+    private fun startForegroundCompat(includeCamera: Boolean, includeMicrophone: Boolean) {
+        val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            if (includeCamera && hasPermission(Manifest.permission.CAMERA)) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            if (includeMicrophone && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            runCatching {
+                startForeground(NOTIFICATION_ID, notification, types)
+            }.onFailure {
+                // Fallback to specialUse only if OEM rejects combined type transition
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
     }
 
-    private fun updateNotification(port: Int) {
+    private fun updateNotification() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification(port))
+        nm.notify(NOTIFICATION_ID, buildNotification())
     }
 
     companion object {

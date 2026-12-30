@@ -4,6 +4,7 @@ import com.vevolei.shared.api.ActionResultResponse
 import com.vevolei.shared.api.ApiErrorCodes
 import com.vevolei.shared.api.ApiErrorResponse
 import com.vevolei.shared.api.ClipSaveRequest
+import com.vevolei.shared.api.PinAuthRequest
 import com.vevolei.shared.api.ResetRequest
 import com.vevolei.shared.api.ScoreRequest
 import com.vevolei.shared.api.StateResponse
@@ -54,6 +55,13 @@ class VeVoleiServerTest {
 
         fun advanceMs(deltaMs: Long) {
             nowMs += deltaMs
+        }
+
+        override suspend fun handleAuth(clientIp: String, request: PinAuthRequest): CommandOutcome = mutex.withLock {
+            if (!PinValidator.matches(pin, request.pin)) {
+                return@withLock CommandOutcome.Error(401, ApiErrorResponse(ApiErrorCodes.INVALID_PIN, "Bad PIN"))
+            }
+            CommandOutcome.Ok(ActionResultResponse("ok", _stateFlow.value))
         }
 
         override suspend fun handleScore(clientIp: String, request: ScoreRequest): CommandOutcome = mutex.withLock {
@@ -165,6 +173,24 @@ class VeVoleiServerTest {
         assertEquals(HttpStatusCode.Unauthorized, res1.status)
         assertEquals(HttpStatusCode.Unauthorized, res2.status)
         assertEquals(HttpStatusCode.TooManyRequests, res3.status)
+    }
+
+    @Test
+    fun authEndpointValidatesPin() = testApplication {
+        val handler = FakeHandler()
+        application { configureVeVoleiServer(handler) { null } }
+
+        val bad = client.post("/api/auth") {
+            contentType(ContentType.Application.Json)
+            setBody(veVoleiJson.encodeToString(PinAuthRequest("9999")))
+        }
+        assertEquals(HttpStatusCode.Unauthorized, bad.status)
+
+        val good = client.post("/api/auth") {
+            contentType(ContentType.Application.Json)
+            setBody(veVoleiJson.encodeToString(PinAuthRequest("1234")))
+        }
+        assertEquals(HttpStatusCode.OK, good.status)
     }
 
     @Test

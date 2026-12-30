@@ -42,6 +42,11 @@ data class StateResponse(
 }
 
 @Serializable
+data class PinAuthRequest(
+    val pin: String,
+)
+
+@Serializable
 data class ScoreRequest(
     val team: Team,
     val delta: Int,

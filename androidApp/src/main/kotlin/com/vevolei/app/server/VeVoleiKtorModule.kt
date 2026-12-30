@@ -4,6 +4,7 @@ import android.content.Context
 import com.vevolei.shared.api.ApiErrorCodes
 import com.vevolei.shared.api.ApiErrorResponse
 import com.vevolei.shared.api.ClipSaveRequest
+import com.vevolei.shared.api.PinAuthRequest
 import com.vevolei.shared.api.ResetRequest
 import com.vevolei.shared.api.ScoreRequest
 import io.ktor.http.ContentType
@@ -95,6 +96,13 @@ fun Application.configureVeVoleiServer(
             call.respond(HttpStatusCode.OK, handler.stateFlow.value)
         }
 
+        // Verify PIN on unlock (dismisses host connection overlay upon success)
+        post("/api/auth") {
+            val req = call.receive<PinAuthRequest>()
+            val outcome = handler.handleAuth(call.request.local.remoteAddress, req)
+            respondOutcome(call, outcome)
+        }
+
         // Mutating endpoints (PIN + idempotency + debounce)
         post("/api/score") {
             val req = call.receive<ScoreRequest>()
@@ -168,6 +176,7 @@ class EmbeddedKtorServer(
     var activePort: Int? = null
         private set
 
+    @Synchronized
     fun start(preferredPort: Int = DEFAULT_PORT): Int {
         server?.let { return activePort ?: preferredPort }
 
@@ -200,6 +209,7 @@ class EmbeddedKtorServer(
         throw lastError ?: IllegalStateException("Could not bind Ktor HTTP server to any local port")
     }
 
+    @Synchronized
     fun stop() {
         runCatching {
             server?.stop(gracePeriodMillis = 300, timeoutMillis = 1000)
