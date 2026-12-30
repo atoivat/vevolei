@@ -74,15 +74,31 @@ class RollingSegmentMuxer(
 
     /**
      * Signals the muxer to close the active segment at the next keyframe so a clip export
-     * includes video right up to the moment Save was triggered.
+     * includes video right up to the moment Save was triggered. If no keyframe arrives
+     * before [timeoutMs], forcibly finalizes the active segment so short buffers are never lost.
      */
-    fun requestFlushAndAwait(timeoutMs: Long = 1_200L) {
+    fun requestFlushAndAwait(timeoutMs: Long = 2_000L) {
         val latch = synchronized(lock) {
             if (closed || !muxerStarted || videoSampleCount == 0) return
             forceRotatePending = true
             CountDownLatch(1).also { rotateLatch = it }
         }
-        runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }
+        val flushedOnKeyframe = runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!flushedOnKeyframe) {
+            val (evicted, newSeconds) = synchronized(lock) {
+                if (closed || !muxerStarted || videoSampleCount == 0 || !forceRotatePending) {
+                    emptyList<File>() to null
+                } else {
+                    Log.w(TAG, "Flush keyframe timed out after ${timeoutMs}ms; finalizing active segment directly")
+                    forceRotatePending = false
+                    rotateLatch = null
+                    val endPts = if (lastRawVideoPtsUs >= 0L) lastRawVideoPtsUs else segmentBasePtsUs
+                    finalizeCurrentLocked(endPts)
+                }
+            }
+            evicted.forEach { runCatching { it.delete() } }
+            newSeconds?.let(onBufferSecondsChanged)
+        }
     }
 
     fun writeVideoSample(
