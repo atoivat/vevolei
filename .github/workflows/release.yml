@@ -29,10 +29,16 @@ jobs:
         run: ./gradlew :shared:jvmTest :androidApp:testDebugUnitTest --no-daemon
 
       - name: Decode release keystore
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
+            exit 1
+          fi
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           echo "VEVOLEI_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
@@ -47,13 +53,12 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           SRC_SIGNED="androidApp/build/outputs/apk/release/androidApp-release.apk"
-          SRC_UNSIGNED="androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk"
-          if [ -f "$SRC_SIGNED" ]; then
-            cp "$SRC_SIGNED" "VeVolei-${TAG}.apk"
-          else
-            cp "$SRC_UNSIGNED" "VeVolei-${TAG}-unsigned.apk"
+          if [ ! -f "$SRC_SIGNED" ]; then
+            echo "::error::Expected signed APK not found at $SRC_SIGNED"
+            exit 1
           fi
-          sha256sum VeVolei-*.apk > "VeVolei-${TAG}.sha256"
+          cp "$SRC_SIGNED" "VeVolei-${TAG}.apk"
+          sha256sum "VeVolei-${TAG}.apk" > "VeVolei-${TAG}.sha256"
 
       - name: Clean up temporary keystore
         if: always()
