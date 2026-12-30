@@ -2,6 +2,10 @@
 
 Offline-first Android volleyball scoreboard powered by Kotlin Multiplatform (`shared`), Jetpack Compose, an embedded Ktor CIO HTTP/WebSocket server, and a rolling 60-second CameraX + MediaCodec replay buffer.
 
+<p align="center">
+  <img src="docs/vevolei-showcase.jpg" alt="VeVôlei — placar e replay no seu celular" width="420" />
+</p>
+
 *[Leia em Português (BR) abaixo ↓](#português-br)*
 
 ---
