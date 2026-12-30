@@ -1,0 +1,53 @@
+<resources>
+    <string name="app_name">VeVôlei</string>
+    <string name="notification_channel_name">VeVôlei Scoreboard Server</string>
+    <string name="notification_starting">Starting local scoreboard server…</string>
+    <string name="notification_running_port">Remote server active on port %1$d</string>
+
+    <string name="team_red">RED</string>
+    <string name="team_blue">BLUE</string>
+    <string name="touch_hint">Tap +1 · Hold or swipe down −1</string>
+
+    <string name="menu_title">Controls &amp; Settings</string>
+    <string name="action_qr">QR Setup</string>
+    <string name="action_menu">Menu</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_swap_sides">Swap Sides</string>
+    <string name="action_mode_standard">Standard Mode</string>
+    <string name="action_mode_neon">Neon Strip Mode</string>
+    <string name="action_neon_brightness">Force max brightness in Neon Mode</string>
+    <string name="action_camera">Camera Buffer (Phase 2)</string>
+    <string name="action_framing">Check Framing (Phase 2)</string>
+    <string name="action_save_clip">Save Clip (Phase 2)</string>
+    <string name="action_audio_setting">Include audio when recording</string>
+    <string name="label_clip_duration">Default clip duration</string>
+    <string name="label_seconds">%1$ds</string>
+    <string name="label_pin">Client PIN (4 digits)</string>
+    <string name="pin_error">PIN must be 4 digits</string>
+    <string name="pin_saved">PIN updated</string>
+
+    <string name="reset_title">Reset scoreboard?</string>
+    <string name="reset_body">Both Red and Blue scores will return to 0.</string>
+    <string name="reset_confirm">Reset</string>
+
+    <string name="qr_overlay_title">Connect Remote Phones</string>
+    <string name="qr_wifi_title">1. Join Wi-Fi Hotspot</string>
+    <string name="qr_url_title">2. Open Remote (Fallback)</string>
+    <string name="qr_pin_label">Remote PIN: %1$s</string>
+    <string name="hotspot_stopped">Hotspot is off</string>
+    <string name="hotspot_starting">Starting local hotspot…</string>
+    <string name="hotspot_active">Hotspot active</string>
+    <string name="hotspot_error">Hotspot failed (code %1$d)</string>
+    <string name="hotspot_permission_denied">Wi-Fi / Location permission required to start hotspot.</string>
+    <string name="hotspot_start_btn">Start Hotspot</string>
+    <string name="hotspot_stop_btn">Stop Hotspot</string>
+    <string name="hotspot_refresh_ip">Refresh IP</string>
+    <string name="server_starting">Starting HTTP server…</string>
+    <string name="server_error">Server error: %1$s</string>
+    <string name="url_waiting_ip">Waiting for hotspot IP… (%1$d)</string>
+    <string name="dismiss">Dismiss</string>
+    <string name="server_port_badge">:%1$d</string>
+</resources>

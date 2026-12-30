@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0f14">
+  <title>VeVôlei Remote</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="conn-dot" aria-hidden="true"></span>
+        <span class="brand-name">VeVôlei</span>
+        <span class="conn-label" id="conn-label">Connecting...</span>
+      </div>
+      <button id="pin-btn" class="pill-btn" type="button">PIN</button>
+    </header>
+
+    <div id="thermal-banner" class="banner banner-warn hidden" role="alert"></div>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <main id="teams-grid" class="teams-grid">
+      <section id="panel-red" class="team-panel team-red" data-team="red">
+        <div class="team-label" id="label-red">RED</div>
+        <div class="score-value" id="score-red">0</div>
+        <div class="score-actions">
+          <button class="score-btn minus-btn" data-team="red" data-delta="-1" type="button" aria-label="Red minus 1">−</button>
+          <button class="score-btn plus-btn" data-team="red" data-delta="1" type="button" aria-label="Red plus 1">+</button>
+        </div>
+      </section>
+
+      <section id="panel-blue" class="team-panel team-blue" data-team="blue">
+        <div class="team-label" id="label-blue">BLUE</div>
+        <div class="score-value" id="score-blue">0</div>
+        <div class="score-actions">
+          <button class="score-btn minus-btn" data-team="blue" data-delta="-1" type="button" aria-label="Blue minus 1">−</button>
+          <button class="score-btn plus-btn" data-team="blue" data-delta="1" type="button" aria-label="Blue plus 1">+</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="bottom-bar">
+      <button id="reset-btn" class="action-btn action-reset" type="button">Reset</button>
+
+      <button id="clip-btn" class="clip-hold-btn" type="button" aria-label="Hold 3 seconds to save clip">
+        <svg class="progress-ring" viewBox="0 0 88 88" aria-hidden="true">
+          <circle class="progress-track" cx="44" cy="44" r="38"></circle>
+          <circle id="clip-progress" class="progress-fill" cx="44" cy="44" r="38"></circle>
+        </svg>
+        <span class="clip-btn-inner">
+          <span id="clip-btn-title" class="clip-title">Hold 3s</span>
+          <span id="clip-btn-sub" class="clip-sub">30s clip</span>
+        </span>
+      </button>
+    </footer>
+  </div>
+
+  <!-- PIN Modal -->
+  <div id="pin-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="pin-title">
+    <div class="modal-card">
+      <h2 id="pin-title">Enter 4-digit PIN</h2>
+      <p id="pin-desc" class="modal-desc">Shown on the host scoreboard setup overlay.</p>
+      <form id="pin-form">
+        <input id="pin-input" class="pin-input" type="tel" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="one-time-code" placeholder="0000" required>
+        <p id="pin-error" class="error-text hidden"></p>
+        <div class="modal-actions">
+          <button id="pin-cancel" class="modal-btn secondary" type="button">Cancel</button>
+          <button id="pin-submit" class="modal-btn primary" type="submit">Unlock</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Reset Confirmation Modal -->
+  <div id="reset-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reset-title">
+    <div class="modal-card">
+      <h2 id="reset-title">Reset scoreboard?</h2>
+      <p id="reset-desc" class="modal-desc">Both scores will return to 0.</p>
+      <div class="modal-actions">
+        <button id="reset-cancel" class="modal-btn secondary" type="button">Cancel</button>
+        <button id="reset-confirm" class="modal-btn danger" type="button">Reset</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/i18n.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

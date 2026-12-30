@@ -1,0 +1,53 @@
+<resources>
+    <string name="app_name">VeVôlei</string>
+    <string name="notification_channel_name">Servidor de Placar VeVôlei</string>
+    <string name="notification_starting">Iniciando servidor local do placar…</string>
+    <string name="notification_running_port">Servidor remoto ativo na porta %1$d</string>
+
+    <string name="team_red">VERMELHO</string>
+    <string name="team_blue">AZUL</string>
+    <string name="touch_hint">Toque +1 · Segure ou arraste p/ baixo −1</string>
+
+    <string name="menu_title">Controles e Configurações</string>
+    <string name="action_qr">QR Code</string>
+    <string name="action_menu">Menu</string>
+    <string name="action_close">Fechar</string>
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_save">Salvar</string>
+    <string name="action_reset">Zerar</string>
+    <string name="action_swap_sides">Inverter Lados</string>
+    <string name="action_mode_standard">Modo Padrão</string>
+    <string name="action_mode_neon">Modo Neon</string>
+    <string name="action_neon_brightness">Brilho máximo no Modo Neon</string>
+    <string name="action_camera">Buffer da Câmera (Fase 2)</string>
+    <string name="action_framing">Ver Enquadramento (Fase 2)</string>
+    <string name="action_save_clip">Salvar Clipe (Fase 2)</string>
+    <string name="action_audio_setting">Gravar áudio junto com o vídeo</string>
+    <string name="label_clip_duration">Duração padrão do clipe</string>
+    <string name="label_seconds">%1$ds</string>
+    <string name="label_pin">PIN do Controle (4 dígitos)</string>
+    <string name="pin_error">O PIN deve ter 4 dígitos</string>
+    <string name="pin_saved">PIN atualizado</string>
+
+    <string name="reset_title">Zerar placar?</string>
+    <string name="reset_body">Os placares Vermelho e Azul voltarão para 0.</string>
+    <string name="reset_confirm">Zerar</string>
+
+    <string name="qr_overlay_title">Conectar Controles</string>
+    <string name="qr_wifi_title">1. Entrar no Wi-Fi Local</string>
+    <string name="qr_url_title">2. Abrir Controle (Alternativo)</string>
+    <string name="qr_pin_label">PIN do Controle: %1$s</string>
+    <string name="hotspot_stopped">Hotspot desligado</string>
+    <string name="hotspot_starting">Iniciando hotspot local…</string>
+    <string name="hotspot_active">Hotspot ativo</string>
+    <string name="hotspot_error">Falha no hotspot (código %1$d)</string>
+    <string name="hotspot_permission_denied">Permissão de Wi-Fi / Localização necessária para iniciar o hotspot.</string>
+    <string name="hotspot_start_btn">Iniciar Hotspot</string>
+    <string name="hotspot_stop_btn">Parar Hotspot</string>
+    <string name="hotspot_refresh_ip">Atualizar IP</string>
+    <string name="server_starting">Iniciando servidor HTTP…</string>
+    <string name="server_error">Erro no servidor: %1$s</string>
+    <string name="url_waiting_ip">Aguardando IP do hotspot… (%1$d)</string>
+    <string name="dismiss">Fechar</string>
+    <string name="server_port_badge">:%1$d</string>
+</resources>
