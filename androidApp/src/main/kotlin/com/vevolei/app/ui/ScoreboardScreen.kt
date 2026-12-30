@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -90,6 +91,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
@@ -132,6 +134,8 @@ fun ScoreboardScreen(
     onToggleCamera: () -> Unit,
     onOpenFraming: () -> Unit,
     onSaveClip: () -> Unit,
+    savedClipUri: String? = null,
+    onOpenSavedClip: (String) -> Unit = {},
     cameraError: String? = null,
 ) {
     val configuration = LocalConfiguration.current
@@ -333,18 +337,47 @@ fun ScoreboardScreen(
                 else -> Color(0xCC1D4ED8)
             }
             if (bannerText != null) {
+                val showOpenLink = state.clipStatus == ClipStatus.SAVED && !savedClipUri.isNullOrBlank()
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = bannerBg,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .then(
+                            if (showOpenLink) {
+                                Modifier.clickable { onOpenSavedClip(savedClipUri!!) }
+                            } else {
+                                Modifier
+                            }
+                        ),
                 ) {
-                    Text(
-                        text = bannerText,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                    Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = bannerText,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (showOpenLink) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(14.dp)
+                                    .background(Color.White.copy(alpha = 0.45f)),
+                            )
+                            Text(
+                                text = stringResource(R.string.action_open_clip),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                textDecoration = TextDecoration.Underline,
+                            )
+                        }
+                    }
                 }
             }
         }

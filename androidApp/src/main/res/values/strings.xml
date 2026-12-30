@@ -34,6 +34,7 @@
     <string name="action_return_scoreboard">Return to Scoreboard</string>
     <string name="clip_saving">Saving clip…</string>
     <string name="clip_saved">Clip saved to gallery</string>
+    <string name="action_open_clip">Open</string>
     <string name="clip_failed">Clip save failed (%1$s)</string>
     <string name="thermal_moderate">Device warming up</string>
     <string name="thermal_severe">Device hot — consider lowering brightness</string>

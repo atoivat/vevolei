@@ -34,6 +34,7 @@
     <string name="action_return_scoreboard">Voltar ao Placar</string>
     <string name="clip_saving">Salvando clipe…</string>
     <string name="clip_saved">Clipe salvo na galeria</string>
+    <string name="action_open_clip">Abrir</string>
     <string name="clip_failed">Falha ao salvar clipe (%1$s)</string>
     <string name="thermal_moderate">Celular aquecendo</string>
     <string name="thermal_severe">Celular muito quente — considere reduzir o brilho</string>

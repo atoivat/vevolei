@@ -6,9 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.provider.MediaStore
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -138,6 +140,8 @@ class MainActivity : ComponentActivity() {
                     ?: remember { mutableStateOf(CameraSelector.LENS_FACING_FRONT) }
                 val lastCameraError by svc?.lastCameraError?.collectAsState()
                     ?: remember { mutableStateOf<String?>(null) }
+                val lastSavedClipUri by svc?.lastSavedClipUri?.collectAsState()
+                    ?: remember { mutableStateOf<String?>(null) }
                 val clientAuthenticatedCount by svc?.clientAuthenticatedCount?.collectAsState()
                     ?: remember { mutableStateOf(0) }
                 val qrOpenedClientBaseline = remember(showQrOverlay) { clientAuthenticatedCount }
@@ -215,6 +219,8 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenFraming = { openFramingWithPermissions() },
                         onSaveClip = { svc?.triggerLocalClipSave() },
+                        savedClipUri = lastSavedClipUri,
+                        onOpenSavedClip = { uri -> openSavedClip(uri) },
                         cameraError = lastCameraError,
                     )
 
@@ -252,6 +258,26 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         runCatching { unbindService(serviceConnection) }
         super.onDestroy()
+    }
+
+    private fun openSavedClip(uriOrPath: String) {
+        val opened = if (uriOrPath.startsWith("content://")) {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(Uri.parse(uriOrPath), "video/mp4")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(intent)
+            }.isSuccess
+        } else {
+            false
+        }
+        if (!opened) {
+            runCatching {
+                val fallback = Intent(Intent.ACTION_VIEW, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+                startActivity(fallback)
+            }
+        }
     }
 
     private fun startCameraBufferWithPermissions(includeAudio: Boolean) {

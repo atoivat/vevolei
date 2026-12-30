@@ -123,6 +123,9 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
     private val _lastCameraError = MutableStateFlow<String?>(null)
     val lastCameraError: StateFlow<String?> = _lastCameraError.asStateFlow()
 
+    private val _lastSavedClipUri = MutableStateFlow<String?>(null)
+    val lastSavedClipUri: StateFlow<String?> = _lastSavedClipUri.asStateFlow()
+
     private val _clientAuthenticatedCount = MutableStateFlow(0)
     val clientAuthenticatedCount: StateFlow<Int> = _clientAuthenticatedCount.asStateFlow()
 
@@ -486,6 +489,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
     private fun launchClipExport(durationSec: Int) {
         clipStatusResetJob?.cancel()
         lifecycleScope.launch(Dispatchers.IO) {
+            _lastSavedClipUri.value = null
             updateStateOnly { current, now ->
                 ScoreboardReducer.setClipStatus(current, ClipStatus.SAVING, errorCode = null, nowMs = now)
             }
@@ -495,11 +499,13 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
 
             when (result) {
                 is ClipExportResult.Success -> {
+                    _lastSavedClipUri.value = result.uriOrPath
                     updateStateOnly { current, now ->
                         ScoreboardReducer.setClipStatus(current, ClipStatus.SAVED, errorCode = null, nowMs = now)
                     }
                 }
                 is ClipExportResult.Failure -> {
+                    _lastSavedClipUri.value = null
                     updateStateOnly { current, now ->
                         ScoreboardReducer.setClipStatus(current, ClipStatus.FAILED, errorCode = result.errorCode, nowMs = now)
                     }
@@ -507,8 +513,9 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
             }
 
             clipStatusResetJob = lifecycleScope.launch {
-                delay(4_000L)
+                delay(5_000L)
                 if (_scoreboardState.value.clipStatus != ClipStatus.SAVING) {
+                    _lastSavedClipUri.value = null
                     updateStateOnly { current, now ->
                         ScoreboardReducer.setClipStatus(current, ClipStatus.IDLE, errorCode = null, nowMs = now)
                     }
