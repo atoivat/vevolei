@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.camera.core.CameraSelector
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
@@ -135,6 +136,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
     private var cameraPausedForFraming = false
     private var cameraPausedForBackground = false
     private var rememberedAudioEnabled = false
+    private var isForegroundActive = false
     private var ipPollJob: Job? = null
 
     override fun onCreate() {
@@ -165,8 +167,6 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
         replayEngine.purgeStaleCache()
 
         createNotificationChannel()
-        startForegroundCompat(includeCamera = false, includeMicrophone = false)
-        acquireWakeLock()
 
         lifecycleScope.launch(Dispatchers.IO) {
             val saved = preferences.load()
@@ -183,8 +183,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
                 updatedAtEpochMs = System.currentTimeMillis(),
             )
             rememberedAudioEnabled = false
-            // Server and hotspot stay OFF by default until the user starts connections.
-            updateNotification()
+            // Server, hotspot, camera, and notification stay OFF until user activates one.
         }
 
         lifecycleScope.launch {
@@ -194,6 +193,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
                 } else {
                     stopIpPolling()
                 }
+                syncForegroundState()
             }
         }
 
@@ -218,7 +218,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -312,8 +312,8 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
                 ktorServer.stop()
                 _serverPort.value = null
                 _hostIp.value = null
-                updateNotification()
             }
+            syncForegroundState()
         }
     }
 
@@ -455,7 +455,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
         }
         _lastCameraError.value = null
         val wantAudio = rememberedAudioEnabled && hasPermission(Manifest.permission.RECORD_AUDIO)
-        startForegroundCompat(includeCamera = true, includeMicrophone = wantAudio)
+        syncForegroundState(cameraOverride = true, micOverride = wantAudio)
         replayEngine.start(
             lensFacing = _selectedLensFacing.value,
             includeAudio = wantAudio,
@@ -468,6 +468,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
                 nowMs = now,
             )
         }
+        syncForegroundState(cameraOverride = true, micOverride = wantAudio)
     }
 
     private suspend fun stopCameraBufferInternal() {
@@ -476,7 +477,6 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
             rememberedAudioEnabled = _scoreboardState.value.audioEnabled
         }
         replayEngine.stop()
-        startForegroundCompat(includeCamera = false, includeMicrophone = false)
         updateStateOnly { current, now ->
             ScoreboardReducer.setCameraEnabled(
                 ScoreboardReducer.setAudioEnabled(current, false, now),
@@ -484,6 +484,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
                 nowMs = now,
             )
         }
+        syncForegroundState(cameraOverride = false, micOverride = false)
     }
 
     private fun launchClipExport(durationSec: Int) {
@@ -727,7 +728,7 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
                 _serverPort.value = port
                 _serverError.value = null
                 _hostIp.value = IpResolver.findHotspotIpv4()
-                updateNotification()
+                syncForegroundState()
             }.onFailure { err ->
                 _serverError.value = err.message ?: "Server start failed"
             }
@@ -783,6 +784,49 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
             .build()
     }
 
+    private fun syncForegroundState(
+        cameraOverride: Boolean? = null,
+        micOverride: Boolean? = null,
+    ) {
+        lifecycleScope.launch(Dispatchers.Main.immediate) {
+            val includeCamera = cameraOverride ?: _scoreboardState.value.cameraEnabled
+            val includeMic = micOverride ?: (_scoreboardState.value.audioEnabled && includeCamera)
+            val hsActive = hotspotManager.state.value is HotspotState.Active ||
+                hotspotManager.state.value is HotspotState.Starting
+            val serverActive = _serverPort.value != null
+            val needForeground = includeCamera || hsActive || serverActive
+
+            if (needForeground) {
+                if (!isForegroundActive) {
+                    runCatching {
+                        ContextCompat.startForegroundService(
+                            this@VeVoleiService,
+                            Intent(this@VeVoleiService, VeVoleiService::class.java),
+                        )
+                    }
+                    acquireWakeLock()
+                    isForegroundActive = true
+                }
+                startForegroundCompat(
+                    includeCamera = includeCamera,
+                    includeMicrophone = includeMic,
+                )
+            } else {
+                if (isForegroundActive) {
+                    ServiceCompat.stopForeground(
+                        this@VeVoleiService,
+                        ServiceCompat.STOP_FOREGROUND_REMOVE,
+                    )
+                    isForegroundActive = false
+                }
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(NOTIFICATION_ID)
+                releaseWakeLock()
+                stopSelf()
+            }
+        }
+    }
+
     private fun startForegroundCompat(includeCamera: Boolean, includeMicrophone: Boolean) {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -806,11 +850,6 @@ class VeVoleiService : LifecycleService(), ScoreboardCommandHandler {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-    }
-
-    private fun updateNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification())
     }
 
     companion object {
